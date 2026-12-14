@@ -1,17 +1,25 @@
 name: build deb
 
-on: 
+on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ubuntu-22.04
 
     steps:
       - uses: actions/checkout@v4.2.2
         with:
           submodules: true
+
+      - name: Install system deps (Linux)
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential fakeroot git curl perl unzip rsync \
+            libplist-utils libtinfo5 libz3-dev ldid p7zip-full
 
       - name: Check cache
         run: |
@@ -27,19 +35,42 @@ jobs:
       - name: Prepare Theos
         uses: huami1314/theos-action@main
 
-      - name: Setup GNU Make
+      - name: Diagnose toolchain
         run: |
-          echo "$(brew --prefix)/opt/make/libexec/gnubin" >> $GITHUB_PATH
+          echo "THEOS=$THEOS"
+          ls "$THEOS" | head -20
+          echo "--- tools ---"
+          which clang ldid fakeroot dpkg-deb 7z || true
+          ldid 2>&1 | head -3 || true
+          clang --version 2>/dev/null | head -2 || true
+          ls "$THEOS/sdks" 2>/dev/null | head -20 || true
 
       - name: Build package
         run: |
-          rm -f packages/*
-          make package FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
-          make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
-          make package THEOS_PACKAGE_SCHEME=roothide FINALPACKAGE=1 -j$(sysctl -n hw.ncpu)
+          set -e
+          VERSION=$(sed -n 's/^Version: //p' control | head -n 1 | tr -d '[:space:]')
+          echo "Package Version: $VERSION"
+          mkdir -p out
+          JOBS=$(nproc)
+          echo "Parallel jobs: $JOBS"
 
-      - name: Upload specific Deb packages
+          build_scheme() {
+            SCHEME="$1"
+            echo "==================== build $SCHEME ===================="
+            rm -f *.deb
+            make package THEOS_PACKAGE_SCHEME="$SCHEME" FINALPACKAGE=1 -j"$JOBS"
+            DEB=$(ls *.deb | head -n 1)
+            cp "$DEB" "out/WeChat_LiquidGlass_${VERSION}_${SCHEME}.deb"
+            echo "OK $SCHEME -> out/WeChat_LiquidGlass_${VERSION}_${SCHEME}.deb"
+          }
+
+          build_scheme rootless
+          build_scheme roothide
+          echo "==================== artifacts ===================="
+          ls -la out
+
+      - name: Upload deb packages
         uses: actions/upload-artifact@v4.6.0
         with:
           name: WeChat_LiquidGlass
-          path: ${{ github.workspace }}/*.deb
+          path: out/*.deb
